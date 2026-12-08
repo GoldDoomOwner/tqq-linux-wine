@@ -31,11 +31,55 @@ reg()  { wine reg add "$@" /f >/dev/null 2>&1 || die "registry write failed: $*"
 settle() { timeout "${1:-90}" wineserver -w 2>/dev/null || true; }
 
 # ---- 1. requirements -------------------------------------------------------
-need wine       "Install Wine 9 or newer (tested with WineHQ stable 11.0): https://gitlab.winehq.org/wine/wine/-/wikis/Download"
-need winetricks "e.g. 'sudo apt install winetricks' or see https://github.com/Winetricks/winetricks"
-need cabextract "e.g. 'sudo apt install cabextract'"
-need curl       "e.g. 'sudo apt install curl'"
-say "Using $(wine --version) with prefix $WINEPREFIX"
+# Detect the distro family so we can suggest (and optionally run) the right package command.
+distro_family() {
+  local id="" like=""
+  # shellcheck disable=SC1090
+  [ -r "${OS_RELEASE_FILE:-/etc/os-release}" ] && { id="$(. "${OS_RELEASE_FILE:-/etc/os-release}"; echo "${ID:-}")"; like="$(. "${OS_RELEASE_FILE:-/etc/os-release}"; echo "${ID_LIKE:-}")"; }
+  case " $id $like " in
+    *" arch "*|*" archlinux "*|*" manjaro "*|*" endeavouros "*|*" cachyos "*|*" garuda "*) echo arch ;;
+    *" debian "*|*" ubuntu "*) echo debian ;;
+    *" fedora "*|*" rhel "*|*" centos "*) echo fedora ;;
+    *" opensuse"*|*" suse "*|*" sles "*) echo suse ;;
+    *) echo unknown ;;
+  esac
+}
+
+install_cmd() {
+  case "$1" in
+    arch)   echo "sudo pacman -S --needed wine winetricks cabextract curl" ;;
+    debian) echo "sudo apt install wine winetricks cabextract curl" ;;
+    fedora) echo "sudo dnf install wine winetricks cabextract curl" ;;
+    suse)   echo "sudo zypper install wine winetricks cabextract curl" ;;
+  esac
+}
+
+FAMILY="$(distro_family)"
+missing=()
+for c in wine winetricks cabextract curl; do command -v "$c" >/dev/null 2>&1 || missing+=("$c"); done
+
+if [ "${#missing[@]}" -gt 0 ]; then
+  say "Missing: ${missing[*]}"
+  if [ "$FAMILY" = arch ] && ! grep -q '^\[multilib\]' "${PACMAN_CONF:-/etc/pacman.conf}" 2>/dev/null; then
+    die "Wine on Arch needs the [multilib] repository. Uncomment the [multilib] section (both lines) in /etc/pacman.conf, run 'sudo pacman -Syu', then rerun this script."
+  fi
+  CMD="$(install_cmd "$FAMILY")"
+  [ -n "$CMD" ] || die "Unknown distro. Install Wine 9+ (https://gitlab.winehq.org/wine/wine/-/wikis/Download), winetricks, cabextract and curl with your package manager, then rerun."
+  if [ "${NO_DEPS:-0}" = 1 ]; then die "Install them with: $CMD"; fi
+  ans=y
+  if [ "${AUTO_DEPS:-0}" != 1 ]; then
+    [ -t 0 ] || die "Install them with: $CMD"
+    read -r -p "Run '$CMD' now? [Y/n] " ans; ans="${ans:-y}"
+  fi
+  case "$ans" in y|Y|yes) $CMD || die "package install failed" ;; *) die "Install them with: $CMD" ;; esac
+  for c in "${missing[@]}"; do need "$c" "Install it with: $CMD"; done
+fi
+
+WINE_MAJOR="$(wine --version | sed -E 's/^wine-([0-9]+).*/\1/')"
+if [ "${WINE_MAJOR:-0}" -lt 9 ] 2>/dev/null; then
+  say "Warning: $(wine --version) is old; Wine 9 or newer is recommended (tested with 11.0)."
+fi
+say "Using $(wine --version) on ${FAMILY} with prefix $WINEPREFIX"
 mkdir -p "$CACHE"
 
 # ---- 2. Wine prefix + .NET Framework 4.8 ----------------------------------
